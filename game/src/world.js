@@ -1,211 +1,335 @@
-// TIDEWATER world: match state, tide, ball physics, simple team AI.
-// The tide is the mechanic: a waterline that advances with the clock.
-// In water the ball skids (x1.42) and players wade (x0.70, legs drain).
-import { PITCH, SKID, WADE, CHAIN_BONUS, CHAIN_MAX, GOAL_BASE,
-  TIDE_STAGES, SPOTS_HOME, SPOTS_AWAY, SEC_PER_MIN, MATCH_MIN } from "./config.js";
+// TIDEWATER — world: the tide, the chain, the ninety minutes.
+// One law: as the clock runs, a waterline floods the pitch from the
+// left; in the water the ball skids faster and legs wade slower.
+// A goal is worth 100 x CHAIN x SKID.
+import { SKID } from "./config.js";
 
+export const PITCH = {
+  x0: 160, y0: 80, x1: 1154, y1: 720,
+  cx: 657, cy: 400, w: 994, h: 640,
+};
+
+export const WADE = 0.7; // legs in water: -30%
+export const DRAG_DRY = 0.985; // ball drag per frame, dry grass
+export const DRAG_WET = 0.99; // ball drag per frame, in water
+export const WALK = 220; // px/s on dry grass
+export const SPRINT = 330; // px/s holding shift
+export const PRESS = 190; // px/s, nearest defenders close in
+export const SHOT_BASE = 450; // px/s before kick and skid
+export const SHOT_KICK = 1.4; // strike multiplier
+export const SHOT_KMH = 88; // shown on the HUD
+export const GOAL_HALF = 70; // goal mouth half-height
+export const BOOT = { x: 14, y: 16 }; // ball offset from its owner's feet
+
+// The tide by minute: DRY -> DAMP -> FLOODED -> TURNING.
+// The waterline reaches 34% of the pitch at 78' and half at 90'.
 export function tideAt(minute) {
-  for (const s of TIDE_STAGES) if (minute <= s.until) return s;
-  return TIDE_STAGES[TIDE_STAGES.length - 1];
+  let frac;
+  if (minute >= 90) frac = 0.5;
+  else if (minute <= 78) frac = (minute * 0.34) / 78;
+  else frac = 0.34 + ((minute - 78) * 0.16) / 12;
+  const label =
+    minute < 20 ? "DRY" : minute < 60 ? "DAMP" : minute < 85 ? "FLOODED" : "TURNING";
+  return { label, frac };
 }
+
 export function tideLineX(minute) {
-  return PITCH.x + PITCH.w * tideAt(minute).frac;
-}
-export function inWater(x, minute) { return x < tideLineX(minute); }
-
-function mkPlayers(spots, team, home) {
-  return spots.map(s => ({
-    n: s.n, team, home, gk: !!s.gk,
-    hx: s.x, hy: s.y,
-    x: PITCH.x + PITCH.w * (home ? s.x : s.x),
-    y: PITCH.y + PITCH.h * s.y,
-    vx: 0, vy: 0, legs: s.n === 10 ? 41 : 60 + ((s.n * 37) % 40),
-    hasBall: false, cool: 0,
-  }));
+  return PITCH.x0 + tideAt(minute).frac * PITCH.w;
 }
 
-export function newMatch() {
+export function inWater(x, minute) {
+  return x < tideLineX(minute);
+}
+
+function player(name, num, team, x, y, legs, opts = {}) {
   return {
-    minute: 0, acc: 0, over: false, paused: false, showTable: false,
-    score: [2, 2], // story score at 78' is the demo kickoff; live play continues it
-    pts: 0, chain: 0, chainDir: 0, press: 1, chainPath: [],
-    goals: [{ m: 27, who: "BAO" }, { m: 35, who: "BAO" }, { m: 44, who: "QUANG" },
-            { m: 67, who: "VINH" }],
-    stats: { passes: 52, shots: 13, tideBeats: 14, waded: 7.4 },
-    ball: { x: PITCH.x + PITCH.w * 0.5, y: PITCH.y + PITCH.h * 0.5,
-            vx: 0, vy: 0, owner: null, lastTouch: null },
-    players: [...mkPlayers(SPOTS_HOME, "home", true),
-              ...mkPlayers(SPOTS_AWAY, "away", false)],
-    controlled: 10, scorer: null, banner: "", bannerT: 0,
-    wind: 1, // sea wind blows toward +x, bends shots
+    name, num, team, x, y, sx: x, sy: y, legs,
+    hasBall: false, keeper: !!opts.keeper, hero: !!opts.hero,
+    color: team === "home" ? "#ffd23e" : "#d63a2f",
   };
 }
 
+// A new match opens at the demo kickoff: 78', 2-2, Bao on the tide
+// edge with the ball. The first half is already written: Bao's brace
+// (27', 35'), Quang 44', Vinh 67'. Twelve minutes to win the cup.
+export function newMatch() {
+  const home = [
+    player("LUAN", 1, "home", 190, 400, 100, { keeper: true }),
+    player("DA", 3, "home", 330, 240, 97),
+    player("SONG", 2, "home", 360, 430, 94),
+    player("BIEN", 4, "home", 300, 580, 71),
+    player("SANG", 8, "home", 520, 300, 42),
+    player("KHOI", 7, "home", 520, 520, 65),
+    player("BAO", 10, "home", 470, 470, 41, { hero: true }),
+  ];
+  const away = [
+    player("THINH", 1, "away", 1124, 400, 100, { keeper: true }),
+    player("LOC", 2, "away", 980, 250, 80),
+    player("HAI", 3, "away", 860, 380, 76),
+    player("QUANG", 4, "away", 700, 250, 72),
+    player("MINH", 5, "away", 950, 520, 68),
+    player("TUAN", 7, "away", 820, 560, 64),
+    player("VINH", 10, "away", 760, 470, 58),
+  ];
+  const hero = home[6];
+  hero.hasBall = true;
+  return {
+    minute: 78, acc: 78, over: false,
+    score: [2, 2],
+    goals: [
+      { who: "BAO", m: 27 },
+      { who: "BAO", m: 35 },
+      { who: "QUANG", m: 44 },
+      { who: "VINH", m: 67 },
+    ],
+    chain: 0, chainPath: [], pts: 0, scorer: null, shotKmh: 0,
+    press: 2, // 1 loose, 2 normal, 3 hunting
+    home, away,
+    ball: {
+      x: hero.x + BOOT.x, y: hero.y + BOOT.y, vx: 0, vy: 0,
+      owner: hero, flying: null, passSpeed: 0,
+    },
+  };
+}
+
+// The player under control is always the one with the ball.
 export function controlledPlayer(m) {
-  return m.players.find(p => p.team === "home" && p.n === m.controlled);
+  return m.ball.owner || m.home[6];
 }
 
-export function stepWorld(m, input, dt) {
-  if (m.over || m.paused) return;
-  m.acc += dt;
-  const mins = Math.floor(m.acc / SEC_PER_MIN);
-  if (mins !== m.minute) {
-    m.minute = mins;
-    if (m.minute >= MATCH_MIN) { m.over = true; return; }
-  }
-  const tideX = tideLineX(m.minute);
-  const hero = controlledPlayer(m);
-  // --- hero movement (WASD), sprint drains legs, water slows you ---
-  const sp = 240 * (input.sprint && hero.legs > 5 ? 1.5 : 1)
-    * (inWater(hero.x, m.minute) ? WADE : 1);
-  hero.vx = (input.x || 0) * sp; hero.vy = (input.y || 0) * sp;
-  hero.x += hero.vx * dt; hero.y += hero.vy * dt;
-  if (input.sprint && (input.x || input.y)) hero.legs = Math.max(0, hero.legs - 6 * dt);
-  if (!inWater(hero.x, m.minute)) hero.legs = Math.min(100, hero.legs + 2 * dt);
-  clampToPitch(hero);
-  // --- teammates hold shape, drift toward the ball when close ---
-  for (const p of m.players) {
-    if (p === hero || p.gk) continue;
-    const tx = PITCH.x + PITCH.w * p.hx, ty = PITCH.y + PITCH.h * p.hy;
-    const dx = tx - p.x, dy = ty - p.y, d = Math.hypot(dx, dy) || 1;
-    const chase = p.team === "home" && m.ball.owner === null
-      && Math.hypot(m.ball.x - p.x, m.ball.y - p.y) < 120;
-    const spd = chase ? 200 : 60;
-    p.x += (chase ? (m.ball.x - p.x) / d * spd : dx / d * Math.min(spd, d)) * dt;
-    p.y += (chase ? (m.ball.y - p.y) / d * spd : dy / d * Math.min(spd, d)) * dt;
-    clampToPitch(p);
-  }
-  // --- away press: nearest 1-3 pressers chase the ball carrier ---
-  const pressers = m.players.filter(p => p.team === "away" && !p.gk)
-    .sort((a, b) => dist(a, m.ball) - dist(b, m.ball)).slice(0, m.press + 1);
-  for (const p of pressers) {
-    const d = dist(p, m.ball) || 1;
-    const s = 190 * (inWater(p.x, m.minute) ? WADE : 1);
-    p.x += (m.ball.x - p.x) / d * s * dt;
-    p.y += (m.ball.y - p.y) / d * s * dt;
-    clampToPitch(p);
-    if (d < 26 && m.ball.owner && m.ball.owner.team === "home" && Math.random() < dt * 0.5) {
-      tackle(m, p); // press wins the ball sometimes: the tide punishes slow play
+function matesOf(m, p) {
+  const squad = p.team === "home" ? m.home : m.away;
+  return squad.filter((q) => q !== p);
+}
+
+// Pass to the furthest mate ahead (+x, with the tide). A pass the
+// other way breaks the current and resets it. A lofted pass flies
+// further and higher, for clearing the water.
+export function doPass(m, loft) {
+  const carrier = m.ball.owner;
+  if (!carrier) return;
+  const mates = matesOf(m, carrier);
+  const ahead = mates.filter((q) => q.x > carrier.x + 5);
+  let receiver;
+  if (ahead.length > 0) {
+    receiver = ahead.reduce((a, b) => (b.x > a.x ? b : a));
+    m.chain += 1;
+    if (m.chainPath.length === 0) {
+      m.chainPath.push({ x: carrier.x, y: carrier.y });
     }
+    m.chainPath.push({ x: receiver.x, y: receiver.y });
+  } else {
+    receiver = mates.reduce((a, b) => (b.x > a.x ? b : a));
+    m.chain = 0;
+    m.chainPath = [];
   }
-  // --- keepers shadow the ball on their line ---
-  for (const p of m.players.filter(p => p.gk)) {
-    const gx = p.home ? PITCH.x + 14 : PITCH.x + PITCH.w - 14;
-    p.x = gx;
-    p.y += ((PITCH.y + PITCH.h * 0.5 + (m.ball.y - (PITCH.y + PITCH.h * 0.5)) * 0.35) - p.y) * dt * 3;
+  const dx = receiver.x - m.ball.x;
+  const dy = receiver.y - m.ball.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const speed = loft ? 640 : 520;
+  m.ball.vx = (speed * dx) / dist;
+  m.ball.vy = (speed * dy) / dist;
+  m.ball.flying = { tx: receiver.x, ty: receiver.y };
+  m.ball.passSpeed = speed;
+  m.ball.owner = receiver;
+  receiver.hasBall = true;
+  carrier.hasBall = false;
+}
+
+// Shoot at the away goal. Speed is 450 x 1.4 x SKID when the strike
+// starts in the water, 450 x 1.4 on dry grass. The scorer record is
+// what the goal is worth: 100 x CHAIN x SKID.
+export function doShoot(m) {
+  const carrier = m.ball.owner;
+  if (!carrier || m.ball.flying) return;
+  m.ball.x = carrier.x + BOOT.x;
+  m.ball.y = carrier.y + BOOT.y;
+  const skid = inWater(m.ball.x, m.minute) ? SKID : 1;
+  m.scorer = { who: carrier.name, chain: m.chain, skid };
+  m.shotKmh = SHOT_KMH;
+  // Pick a corner: the keeper holds the middle, the winner goes high.
+  const dx = PITCH.x1 - m.ball.x;
+  const dy = PITCH.cy - 55 - m.ball.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const speed = SHOT_BASE * SHOT_KICK * skid;
+  m.ball.vx = (speed * dx) / dist;
+  m.ball.vy = (speed * dy) / dist;
+  m.ball.owner = null;
+  m.ball.flying = null;
+  carrier.hasBall = false;
+}
+
+// After a goal everyone walks back to their spots and Bao restarts
+// from the centre circle.
+function kickoff(m) {
+  for (const p of [...m.home, ...m.away]) {
+    p.x = p.sx;
+    p.y = p.sy;
+    p.hasBall = false;
   }
-  stepBall(m, dt, tideX);
-  if (m.bannerT > 0) m.bannerT -= dt;
+  const hero = m.home[6];
+  hero.x = PITCH.cx;
+  hero.y = PITCH.cy;
+  hero.hasBall = true;
+  m.ball.x = hero.x + BOOT.x;
+  m.ball.y = hero.y + BOOT.y;
+  m.ball.vx = 0;
+  m.ball.vy = 0;
+  m.ball.owner = hero;
+  m.ball.flying = null;
+  m.chain = 0;
+  m.chainPath = [];
+  m.scorer = null;
 }
 
-function clampToPitch(p) {
-  p.x = Math.max(PITCH.x + 8, Math.min(PITCH.x + PITCH.w - 8, p.x));
-  p.y = Math.max(PITCH.y + 8, Math.min(PITCH.y + PITCH.h - 8, p.y));
-}
-function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
-
-function tackle(m, p) {
-  m.ball.owner = p; p.hasBall = true;
-  m.chain = 0; m.chainPath = [];
-  m.banner = "PRESSED! THE TIDE TAKES THE BALL"; m.bannerT = 2;
+function moveToward(p, tx, ty, speed, dt) {
+  const dx = tx - p.x;
+  const dy = ty - p.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 1) return;
+  const step = Math.min(d, speed * dt);
+  p.x += (dx / d) * step;
+  p.y += (dy / d) * step;
 }
 
-function stepBall(m, dt, tideX) {
-  const b = m.ball;
-  if (b.owner) {
-    b.x = b.owner.x + (b.owner.home ? 14 : -14);
-    b.y = b.owner.y + 16;
+function clampPitch(p) {
+  p.x = Math.max(PITCH.x0 + 10, Math.min(PITCH.x1 - 10, p.x));
+  p.y = Math.max(PITCH.y0 + 10, Math.min(PITCH.y1 - 10, p.y));
+}
+
+// One frame. input is { x, y, sprint } with x/y in [-1, 1].
+// The clock runs 1 s = 1 match minute; the match ends at 90'.
+export function stepWorld(m, input, dt) {
+  if (m.over) return;
+  m.acc += dt;
+  m.minute = Math.floor(m.acc);
+  if (m.minute >= 90) {
+    m.minute = 90;
+    m.over = true;
     return;
   }
-  b.x += b.vx * dt; b.y += b.vy * dt;
-  const wet = b.x < tideX;
-  // drag per frame, tuned so the story shot is scoreable: a wet shot at
-  // 895 px/s from the tide edge (600 px out) must still reach the goal —
-  // at the old dry drag (0.94) it died after ~250 px and no shot from the
-  // demo spot could ever score, so the screenshots' winning shot was
-  // impossible in the shipped physics. Water still drags less than grass
-  // (0.985 > 0.98), and the x1.42 skid speed boost is untouched.
-  const fr = wet ? 0.985 : 0.98;
-  b.vx *= fr; b.vy *= fr;
-  if (Math.hypot(b.vx, b.vy) < 8) { b.vx = 0; b.vy = 0; }
-  // pick up by whoever is closest and slow
-  for (const p of m.players) {
-    if (dist(p, b) < 24 && Math.hypot(b.vx, b.vy) < 320) {
-      b.owner = p; p.hasBall = true; b.vx = 0; b.vy = 0;
-      if (p.team === "home" && m.controlled !== p.n) m.controlled = p.n;
-      return;
+  const carrier = m.ball.owner;
+  const ctrl = carrier || m.home[6];
+
+  // The controlled player runs; wading costs 30% of the legs.
+  const mag = Math.hypot(input.x, input.y);
+  if (mag > 0.01) {
+    const base = input.sprint ? SPRINT : WALK;
+    const wet = inWater(ctrl.x, m.minute) ? WADE : 1;
+    ctrl.x += ((input.x / mag) * base * wet * dt);
+    ctrl.y += ((input.y / mag) * base * wet * dt);
+    clampPitch(ctrl);
+  }
+
+  // Mates drift back to their shape; the keeper stays near his line.
+  for (const p of m.home) {
+    if (p === ctrl) continue;
+    moveToward(p, p.sx, p.sy, 60, dt);
+  }
+
+  // The two nearest away shirts hunt the carrier; the rest hold.
+  const foes = [...m.away].sort(
+    (a, b) =>
+      Math.hypot(a.x - ctrl.x, a.y - ctrl.y) -
+      Math.hypot(b.x - ctrl.x, b.y - ctrl.y),
+  );
+  const hunters = carrier ? foes.slice(0, m.press === 1 ? 1 : 2) : [];
+  const huntSpeed = PRESS * (m.press === 3 ? 1.25 : 1);
+  for (const f of hunters) {
+    if (f.keeper) continue;
+    const wet = inWater(f.x, m.minute) ? WADE : 1;
+    moveToward(f, ctrl.x, ctrl.y, huntSpeed * wet, dt);
+    const d = Math.hypot(f.x - ctrl.x, f.y - ctrl.y);
+    if (carrier && d < 26 && Math.random() < dt * 0.5) {
+      // Tackled: the ball spills loose and the chain is gone.
+      m.ball.owner = null;
+      m.ball.flying = null;
+      m.ball.vx = (Math.random() - 0.5) * 240;
+      m.ball.vy = (Math.random() - 0.5) * 240;
+      carrier.hasBall = false;
+      m.chain = 0;
+      m.chainPath = [];
     }
   }
-  // goals: ball crosses a goal line inside the mouth
-  const mouth = [PITCH.y + PITCH.h * 0.35, PITCH.y + PITCH.h * 0.65];
-  if (b.x <= PITCH.x && b.y > mouth[0] && b.y < mouth[1]) scoreGoal(m, 1);
-  else if (b.x >= PITCH.x + PITCH.w && b.y > mouth[0] && b.y < mouth[1]) scoreGoal(m, 0);
-  else if (b.x < PITCH.x - 4 || b.x > PITCH.x + PITCH.w + 4 ||
-           b.y < PITCH.y - 4 || b.y > PITCH.y + PITCH.h + 4) {
-    b.x = PITCH.x + PITCH.w / 2; b.y = PITCH.y + PITCH.h / 2; b.vx = 0; b.vy = 0;
+  for (const f of m.away) {
+    if (hunters.includes(f) || f.keeper) continue;
+    moveToward(f, f.sx, f.sy, 50, dt);
   }
-}
 
-function scoreGoal(m, side) {
-  // side 0: home scores (right goal), 1: away scores (left goal)
-  // the skid counts only if the scoring shot itself went through the water
-  const skid = (m.scorer && m.scorer.skid === SKID) ? SKID : 1;
-  const chain = Math.max(1, Math.min(CHAIN_MAX, (m.scorer && m.scorer.chain) || 1));
-  const pts = Math.round(GOAL_BASE * chain * skid);
-  if (side === 0) {
-    m.score[0]++; m.pts += pts;
-    m.goals.push({ m: m.minute, who: "BAO" });
-    m.banner = `GOAL! ${m.minute}' BAO — ${pts} PTS (100 × ${chain} × ${skid})`;
+  // The ball: glued to its owner's boot, flying to a pass target,
+  // or free with drag — less drag in the water, so it skids.
+  const b = m.ball;
+  if (b.flying) {
+    const dx = b.flying.tx - b.x;
+    const dy = b.flying.ty - b.y;
+    const d = Math.hypot(dx, dy);
+    const step = b.passSpeed * dt;
+    if (d <= Math.max(step, 18)) {
+      b.flying = null;
+      b.x = b.owner.x + BOOT.x;
+      b.y = b.owner.y + BOOT.y;
+      b.vx = 0;
+      b.vy = 0;
+    } else {
+      b.x += (dx / d) * step;
+      b.y += (dy / d) * step;
+    }
+  } else if (b.owner) {
+    b.x = b.owner.x + BOOT.x;
+    b.y = b.owner.y + BOOT.y;
+    b.vx = 0;
+    b.vy = 0;
   } else {
-    // away scorers alternate deterministically: QUANG, then VINH, ...
-    const awayScorer = (m.score[1] % 2 === 0) ? "QUANG" : "VINH";
-    m.score[1]++;
-    m.goals.push({ m: m.minute, who: awayScorer });
-    m.banner = `GOAL AN BANG ${m.minute}' — ${awayScorer}`;
+    const drag = inWater(b.x, m.minute) ? DRAG_WET : DRAG_DRY;
+    const f = Math.pow(drag, dt * 60);
+    b.vx *= f;
+    b.vy *= f;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    // A loose ball is only gathered once it has slowed down; a
+    // full-blooded shot cannot be caught mid-flight.
+    const ballSpeed = Math.hypot(b.vx, b.vy);
+    for (const p of [...m.home, ...m.away]) {
+      if (ballSpeed < 150 && Math.hypot(p.x - b.x, p.y - b.y) < 20) {
+        b.owner = p;
+        p.hasBall = true;
+        b.vx = 0;
+        b.vy = 0;
+        b.flying = null;
+        break;
+      }
+    }
   }
-  m.bannerT = 3; m.chain = 0; m.chainPath = [];
-  m.ball.x = PITCH.x + PITCH.w / 2; m.ball.y = PITCH.y + PITCH.h / 2;
-  m.ball.vx = 0; m.ball.vy = 0; m.ball.owner = null;
-  for (const p of m.players) p.hasBall = false;
-}
 
-// --- player actions: pass, through ball, shoot ---
-export function doPass(m, through) {
-  const b = m.ball, hero = controlledPlayer(m);
-  if (!b.owner || b.owner !== hero) return;
-  const mates = m.players.filter(p => p.team === "home" && p !== hero && !p.gk);
-  const ahead = mates.sort((a, b2) => (b2.x - hero.x) - (a.x - hero.x))[0];
-  const t = ahead || mates[0];
-  const dx = t.x - hero.x, dy = t.y - hero.y, d = Math.hypot(dx, dy) || 1;
-  const wet = inWater(hero.x, m.minute);
-  const spd = (through ? 620 : 480) * (wet ? SKID : 1);
-  b.owner = null; hero.hasBall = false;
-  b.vx = dx / d * spd + (through ? 120 : 0);
-  b.vy = dy / d * spd;
-  b.lastTouch = hero;
-  // a pass that travels WITH the tide (+x) extends the CURRENT chain,
-  // and the chain's path is drawn on the pitch (screenshot 1 draws it too)
-  if (dx > 0) {
-    m.chain = Math.min(CHAIN_MAX, m.chain + 1); m.chainDir = 1;
-    if (m.chainPath.length === 0) m.chainPath.push({ x: hero.x, y: hero.y });
-    m.chainPath.push({ x: t.x, y: t.y });
-    if (m.chainPath.length > CHAIN_MAX + 1) m.chainPath.shift();
-  } else { m.chain = 0; m.chainPath = []; }
-  m.stats.passes++;
-}
-
-export function doShoot(m) {
-  const b = m.ball, hero = controlledPlayer(m);
-  if (!b.owner || b.owner !== hero) return;
-  const gy = PITCH.y + PITCH.h * 0.5;
-  const dx = (PITCH.x + PITCH.w) - hero.x, dy = gy - hero.y;
-  const d = Math.hypot(dx, dy) || 1;
-  const wet = inWater(hero.x, m.minute);
-  const chain = Math.min(CHAIN_MAX, Math.max(1, m.chain || 1));
-  const power = 450 * (1 + CHAIN_BONUS * chain) * (wet ? SKID : 1);
-  b.owner = null; hero.hasBall = false;
-  b.vx = dx / d * power;
-  b.vy = dy / d * power + m.wind * 30; // sea wind bends the shot
-  m.stats.shots++;
-  m.scorer = { chain, skid: wet ? SKID : 1, power: Math.round(power * 0.098) };
+  // Goals and posts. A goal is worth 100 x CHAIN x SKID.
+  if (!b.owner && !b.flying) {
+    if (b.x >= PITCH.x1) {
+      if (Math.abs(b.y - PITCH.cy) <= GOAL_HALF) {
+        const s = m.scorer || { who: "BAO", chain: Math.max(m.chain, 1), skid: 1 };
+        m.score[0] += 1;
+        m.pts = 100 * s.chain * s.skid;
+        m.goals.push({ who: s.who, m: m.minute });
+        kickoff(m);
+      } else {
+        b.x = PITCH.x1 - 1;
+        b.vx = -b.vx * 0.5;
+      }
+    } else if (b.x <= PITCH.x0) {
+      if (Math.abs(b.y - PITCH.cy) <= GOAL_HALF) {
+        m.score[1] += 1;
+        m.goals.push({ who: "AN BANG", m: m.minute });
+        kickoff(m);
+      } else {
+        b.x = PITCH.x0 + 1;
+        b.vx = -b.vx * 0.5;
+      }
+    }
+    if (b.y <= PITCH.y0) {
+      b.y = PITCH.y0 + 1;
+      b.vy = -b.vy * 0.5;
+    } else if (b.y >= PITCH.y1) {
+      b.y = PITCH.y1 - 1;
+      b.vy = -b.vy * 0.5;
+    }
+  }
 }

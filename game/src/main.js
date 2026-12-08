@@ -1,71 +1,89 @@
-// TIDEWATER main: game loop, wiring input to the world and the renderer.
-// A complete soccer game: pitch, two goals, two teams, a ball, a scoreboard
-// and a clock, with a match that can end (90 minutes, then FULL TIME).
+// TIDEWATER — main: the browser loop. Keyboard in, world step,
+// canvas out. No libraries: plain DOM, plain Canvas 2D.
 import { newMatch, stepWorld, doPass, doShoot, controlledPlayer } from "./world.js";
-import { makeInput } from "./input.js";
-import { draw } from "./render.js";
+import { drawGame } from "./render.js";
 
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
-const input = makeInput();
-let m = newMatch();
-// the demo kickoff is the story moment: 78', 2-2, Bao has the ball on the
-// tide edge (like screenshot 1), chain 4, one wet shot from the win
-function demoKickoff(mm) {
-  mm.minute = 78; mm.acc = 78;
-  const hero = controlledPlayer(mm);
-  hero.x = 470; hero.y = 470;
-  mm.ball.owner = hero;
-  hero.hasBall = true;
-  mm.chain = 4;
-  // the chain that got him here, all four passes +x with the tide, in the
-  // flooded third — the same path screenshot 1 draws on the pitch
-  mm.chainPath = [{ x: 300, y: 600 }, { x: 380, y: 540 },
-                  { x: 440, y: 600 }, { x: 470, y: 470 }];
-  return mm;
+canvas.width = 1280;
+canvas.height = 800;
+
+let match = newMatch();
+const ui = { table: false, paused: false, kick: false };
+const keys = new Set();
+const pressed = new Set();
+
+function axis() {
+  let x = 0;
+  let y = 0;
+  if (keys.has("a") || keys.has("arrowleft")) x -= 1;
+  if (keys.has("d") || keys.has("arrowright")) x += 1;
+  if (keys.has("w") || keys.has("arrowup")) y -= 1;
+  if (keys.has("s") || keys.has("arrowdown")) y += 1;
+  return { x, y, sprint: keys.has("shift") };
 }
-m = demoKickoff(m);
+
+window.addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  if ([" ", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
+    e.preventDefault();
+  }
+  if (!e.repeat) pressed.add(k);
+  keys.add(k);
+});
+
+window.addEventListener("keyup", (e) => {
+  keys.delete(e.key.toLowerCase());
+});
+
+canvas.addEventListener("click", () => {
+  if (match.over) return;
+  if (!match.ball.owner) return;
+  doPass(match, keys.has("shift"));
+});
+
+// One-shot actions, fired on the keydown edge.
+function actions() {
+  if (pressed.has(" ")) {
+    ui.kick = true;
+    doShoot(match);
+    setTimeout(() => { ui.kick = false; }, 180);
+  }
+  if (pressed.has("j")) doPass(match, false);
+  if (pressed.has("k")) doPass(match, false);
+  if (pressed.has("l")) doPass(match, true);
+  if (pressed.has("u")) doPass(match, false);
+  if (pressed.has("q")) {
+    const ctrl = controlledPlayer(match);
+    const mates = match.home.filter((p) => p !== ctrl);
+    const next = mates.reduce((a, b) =>
+      Math.hypot(b.x - match.ball.x, b.y - match.ball.y) <
+      Math.hypot(a.x - match.ball.x, a.y - match.ball.y) ? b : a);
+    match.ball.owner = next;
+    next.hasBall = true;
+    ctrl.hasBall = false;
+  }
+  if (pressed.has("p")) ui.paused = !ui.paused;
+  if (pressed.has("t")) ui.table = !ui.table;
+  if (pressed.has("1")) match.press = 1;
+  if (pressed.has("2")) match.press = 2;
+  if (pressed.has("3")) match.press = 3;
+  if (pressed.has("enter")) {
+    match = newMatch();
+    ui.table = false;
+    ui.paused = false;
+  }
+  pressed.clear();
+}
 
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  const st = input.poll();
-  if (input.take("KeyP")) m.paused = !m.paused;
-  if (input.take("KeyT")) m.showTable = !m.showTable;
-  if (input.take("Digit1")) m.press = 0;
-  if (input.take("Digit2")) m.press = 1;
-  if (input.take("Digit3")) m.press = 2;
-  if (input.take("KeyJ")) doPass(m, false);
-  if (input.take("KeyK")) doPass(m, true);
-  if (input.take("Space")) doShoot(m);
-  if (input.take("KeyQ")) {
-    const mates = m.players.filter(p => p.team === "home" && !p.gk);
-    const i = mates.findIndex(p => p.n === m.controlled);
-    m.controlled = mates[(i + 1) % mates.length].n;
-  }
-  if (input.take("Enter") && m.over) {
-    m = demoKickoff(newMatch());
-  }
-  const click = input.takeClick();
-  if (click) {
-    const mate = m.players.filter(p => p.team === "home" && !p.gk)
-      .find(p => Math.hypot(p.x - click.x, p.y - click.y) < 40);
-    if (mate) m.controlled = mate.n;
-  }
-  stepWorld(m, st, dt);
-  draw(ctx, m);
+  actions();
+  if (!ui.paused && !match.over) stepWorld(match, axis(), dt);
+  drawGame(ctx, match, ui);
   requestAnimationFrame(frame);
 }
 
-// Play-test hook (harmless in the shipped game): lets a tester read the
-// live match state — score, minute, tide, chain — from the console.
-window.__tidewater = {
-  get state() {
-    return { minute: m.minute, score: [...m.score], pts: m.pts,
-      chain: m.chain, over: m.over,
-      tide: m.minute <= 15 ? "DRY" : m.minute <= 45 ? "DAMP"
-        : m.minute <= 75 ? "FLOODED" : "TURNING" };
-  },
-};
 requestAnimationFrame(frame);

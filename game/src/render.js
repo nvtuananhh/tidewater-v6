@@ -1,305 +1,506 @@
-// TIDEWATER render: draws the same dawn world as the screenshots —
-// sky, boats, crowd, striped pitch, blue tide with a white wave edge,
-// kit-numbered players, and a HUD that always shows the tide, the chain
-// and the score formula. Canvas 2D only, no assets, no network.
-import { W, H, PITCH, TEAMS, KEEPER, HERO } from "./config.js";
-import { tideAt, tideLineX, inWater } from "./world.js";
+// TIDEWATER — render: everything the eye sees, drawn by hand in code.
+// One canvas, 1280x800: dawn sky and crowd above the pitch, the flooded
+// third on the left, flat stylised players with faces, the shot arc
+// bending with the wind, and every number the game runs on.
+import { PITCH, tideAt, tideLineX, inWater, GOAL_HALF, BOOT } from "./world.js";
+import { SKID } from "./config.js";
 
-function rr(c, x, y, w, h, r) {
-  c.beginPath();
-  c.roundRect(x, y, w, h, r);
+// Screen rect of the green pitch; world coords map into it.
+const RX = { x0: 196, y0: 175, x1: 1084, y1: 700 };
+function sx(wx) {
+  return RX.x0 + ((wx - PITCH.x0) / PITCH.w) * (RX.x1 - RX.x0);
 }
-function text(c, s, x, y, size, color, align = "left", weight = "bold") {
-  c.fillStyle = color;
-  c.font = `${weight} ${size}px system-ui, sans-serif`;
-  c.textAlign = align; c.textBaseline = "alphabetic";
-  c.fillText(s, x, y);
+function sy(wy) {
+  return RX.y0 + ((wy - PITCH.y0) / PITCH.h) * (RX.y1 - RX.y0);
 }
 
-export function drawSky(c) {
-  const g = c.createLinearGradient(0, 142, 0, 250);
-  g.addColorStop(0, "#1a204a"); g.addColorStop(0.6, "#ff7a3c");
-  g.addColorStop(1, "#ffc46b");
-  c.fillStyle = g; c.fillRect(196, 142, 888, 108);
-  // sun
-  c.fillStyle = "#ffd682";
-  c.beginPath(); c.arc(980, 176, 26, 0, 7); c.fill();
-  // two fishing boats
-  for (const [bx, s] of [[300, 0.9], [760, 0.7]]) {
-    c.fillStyle = "#34221a";
-    c.beginPath();
-    c.moveTo(bx - 46 * s, 192); c.lineTo(bx + 46 * s, 192);
-    c.lineTo(bx + 30 * s, 206 * s + 192 - 192); c.closePath(); c.fill();
-    c.fillRect(bx - 30 * s, 192, 60 * s, 12);
-    c.fillStyle = "#fff4d6";
-    c.beginPath(); c.moveTo(bx, 150); c.lineTo(bx, 192); c.lineTo(bx + 30 * s, 192);
-    c.closePath(); c.fill();
-    c.fillStyle = "#ffc23c";
-    c.beginPath(); c.arc(bx, 140, 7, 0, 7); c.fill();
-  }
-  // crowd band: a back row of heads peeking over the front row (depth)
-  const cols = ["#ffd23e", "#d63a2f", "#ffffff", "#20a096", "#ff7a3c", "#7864c8"];
-  for (let i = 0; i < 46; i++) {
-    const cx = 200 + i * 19 + 9 + (i % 2 ? 6 : -4);
-    c.fillStyle = "#c8a582";
-    c.beginPath(); c.arc(cx, 204, 5, 0, 7); c.fill();
-    c.fillStyle = cols[(i + 2) % cols.length];
-    rr(c, cx - 7, 208, 14, 10, 3); c.fill();
-  }
-  for (let i = 0; i < 46; i++) {
-    const cx = 200 + i * 19 + 9;
-    c.fillStyle = "#e8be96";
-    c.beginPath(); c.arc(cx, 218, 7, 0, 7); c.fill();
-    c.fillStyle = cols[i % cols.length];
-    rr(c, cx - 9, 224, 18, 16, 4); c.fill();
-  }
-  // ad boards
-  const boards = ["CA PHE SANG", "LUOI CA TAN PHAT", "CHO CA CUA DAI", "DEN LONG BA HAO"];
-  let bx = 206;
-  c.font = "bold 12px system-ui, sans-serif";
-  for (const b of boards) {
-    const w = c.measureText(b).width + 18;
-    c.fillStyle = "#10182e"; c.fillRect(bx, 240, w, 18);
-    text(c, b, bx + 9, 253, 12, "#ffc23c");
-    bx += w + 6;
-  }
+function rr(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
 }
 
-export function drawPitch(c, m) {
-  const { x, y, w, h } = PITCH;
-  c.fillStyle = "#3f9e4d"; c.fillRect(x, y, w, h);
-  for (let i = 0; i < 9; i += 2) c.fillStyle = "#379144",
-    c.fillRect(x + w * i / 9, y, w / 9, h);
-  // tide water (left zone) with a scalloped white wave edge
-  const tx = tideLineX(m.minute);
-  if (tx > x) {
-    c.fillStyle = "rgba(47,127,196,0.85)";
-    c.fillRect(x, y, tx - x, h);
-    c.strokeStyle = "rgba(120,190,235,0.7)"; c.lineWidth = 2;
-    for (let i = 0; i < 7; i++) {
-      const yy = y + h * (i + 0.5) / 7;
-      c.beginPath(); c.moveTo(x + 6, yy); c.lineTo(tx - 14, yy); c.stroke();
+function txt(ctx, s, x, y, font, color, align = "left") {
+  ctx.fillStyle = color;
+  ctx.font = font;
+  ctx.textAlign = align;
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(s, x, y);
+}
+
+function chip(ctx, x, y, w, h, label, bg, fg) {
+  rr(ctx, x, y, w, h, 8);
+  ctx.fillStyle = bg;
+  ctx.fill();
+  txt(ctx, label, x + w / 2, y + h / 2 + 5, "bold 13px sans-serif", fg, "center");
+}
+
+// Dawn sky + crowd band above the pitch, with boats and lanterns.
+function drawSkyCrowd(ctx, m) {
+  const g = ctx.createLinearGradient(0, 132, 0, 175);
+  g.addColorStop(0, "#1b1440");
+  g.addColorStop(0.55, "#5b2a6e");
+  g.addColorStop(1, "#e8763a");
+  ctx.fillStyle = g;
+  ctx.fillRect(RX.x0, 132, RX.x1 - RX.x0, 43);
+  ctx.fillStyle = "rgba(255,255,255,0.7)";
+  for (let i = 0; i < 40; i++) {
+    const px = RX.x0 + ((i * 137) % (RX.x1 - RX.x0));
+    const py = 136 + ((i * 53) % 14);
+    ctx.fillRect(px, py, 2, 2);
+  }
+  // Sun low over the water, soft glow, no hard rings.
+  const sg = ctx.createRadialGradient(1010, 152, 4, 1010, 152, 46);
+  sg.addColorStop(0, "rgba(255,214,120,0.95)");
+  sg.addColorStop(1, "rgba(255,214,120,0)");
+  ctx.fillStyle = sg;
+  ctx.beginPath();
+  ctx.arc(1010, 152, 46, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#ffd678";
+  ctx.beginPath();
+  ctx.arc(1010, 152, 13, 0, Math.PI * 2);
+  ctx.fill();
+  // Crowd: two rows of heads, a few flags, a few raised arms.
+  const cols = ["#ffd23e", "#d63a2f", "#20a096", "#f2f2f2", "#7fb2ff", "#ff9d5c"];
+  for (let row = 0; row < 2; row++) {
+    for (let i = 0; i < 44; i++) {
+      const px = RX.x0 + 12 + i * 20 + (row % 2) * 10;
+      const py = 168 + row * 4;
+      ctx.fillStyle = cols[(i + row * 3) % cols.length];
+      ctx.beginPath();
+      ctx.arc(px, py, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#2a1c12";
+      ctx.fillRect(px - 5, py - 6, 10, 3);
     }
-    c.strokeStyle = "#fff"; c.lineWidth = 4; c.beginPath();
-    for (let yy = y; yy <= y + h; yy += 12) {
-      const px = tx + 8 * Math.sin(yy / 26);
-      yy === y ? c.moveTo(px, yy) : c.lineTo(px, yy);
-    }
-    c.stroke();
-  }
-  // lines
-  c.strokeStyle = "#fff"; c.lineWidth = 3;
-  c.strokeRect(x + 4, y + 4, w - 8, h - 8);
-  c.beginPath(); c.moveTo(x + w / 2, y + 4); c.lineTo(x + w / 2, y + h - 4); c.stroke();
-  c.beginPath(); c.arc(x + w / 2, y + h / 2, 62, 0, 7); c.stroke();
-  c.strokeRect(x, y + h / 2 - 110, 150, 220);
-  c.strokeRect(x + w - 150, y + h / 2 - 110, 150, 220);
-  c.strokeRect(x, y + h / 2 - 52, 62, 104);
-  c.strokeRect(x + w - 62, y + h / 2 - 52, 62, 104);
-  // wind arrows
-  c.fillStyle = "#fff";
-  for (const [ax, ay] of [[560, 312], [700, 352], [850, 312]]) {
-    c.fillRect(ax, ay - 2, 46, 4);
-    c.beginPath(); c.moveTo(ax + 58, ay); c.lineTo(ax + 44, ay - 7);
-    c.lineTo(ax + 44, ay + 7); c.closePath(); c.fill();
-  }
-  text(c, "SEA WIND →", 560, 300, 13, "#fff");
-  // the pass chain, drawn on the pitch when it exists (screenshot 1 draws it)
-  const cp = m.chainPath || [];
-  if (cp.length >= 2) {
-    c.strokeStyle = "#ffc23c"; c.lineWidth = 3; c.setLineDash([8, 7]);
-    c.beginPath(); c.moveTo(cp[0].x, cp[0].y);
-    for (const p of cp.slice(1)) c.lineTo(p.x, p.y);
-    c.stroke(); c.setLineDash([]);
-    cp.forEach((p, i) => {
-      c.fillStyle = "#ffc23c"; c.strokeStyle = "#10182e"; c.lineWidth = 2;
-      c.beginPath(); c.arc(p.x - 26, p.y - 28, 11, 0, 7); c.fill(); c.stroke();
-      text(c, String(i + 1), p.x - 26, p.y - 24, 13, "#10182e", "center");
-    });
   }
 }
 
-export function drawPlayer(c, p, m) {
-  const s = p.n === 10 ? 1.5 : 1.0; // the hero is drawn LARGE
-  const t = p.team === "home" ? TEAMS.home : TEAMS.away;
-  const shirt = p.gk ? KEEPER.shirt : t.shirt;
-  const shorts = p.gk ? KEEPER.shorts : t.shorts;
-  const wet = inWater(p.x, m.minute);
-  // shadow + wading splash
-  c.fillStyle = "rgba(0,0,0,0.35)";
-  c.beginPath(); c.ellipse(p.x, p.y + 4, 16 * s, 5, 0, 0, 7); c.fill();
-  if (wet) {
-    c.strokeStyle = "rgba(255,255,255,0.8)"; c.lineWidth = 2;
-    c.beginPath(); c.arc(p.x, p.y + 2, 12, 0.3, 2.4); c.stroke();
+// The pitch: mow stripes, white lines, the flooded third with its
+// white wave edge, and the waterline gauge reading.
+function drawPitch(ctx, m) {
+  ctx.fillStyle = "#3f9e4d";
+  ctx.fillRect(RX.x0, RX.y0, RX.x1 - RX.x0, RX.y1 - RX.y0);
+  for (let i = 0; i < 8; i++) {
+    if (i % 2 === 0) continue;
+    ctx.fillStyle = "rgba(255,255,255,0.05)";
+    ctx.fillRect(RX.x0 + (i * (RX.x1 - RX.x0)) / 8, RX.y0, (RX.x1 - RX.x0) / 8, RX.y1 - RX.y0);
   }
-  const u = 34 * s; // body height
-  // legs
-  c.strokeStyle = p.gk ? "#14213d" : t.skin; c.lineWidth = 5;
-  c.beginPath(); c.moveTo(p.x - 5, p.y - 12 * s); c.lineTo(p.x - 8, p.y); c.stroke();
-  c.beginPath(); c.moveTo(p.x + 5, p.y - 12 * s); c.lineTo(p.x + 9, p.y); c.stroke();
-  // shirt + number
-  c.fillStyle = shirt;
-  rr(c, p.x - 14 * s, p.y - 40 * s, 28 * s, 28 * s, 5); c.fill();
-  c.fillStyle = shorts;
-  rr(c, p.x - 12 * s, p.y - 14 * s, 24 * s, 12 * s, 3); c.fill();
-  // arms
-  c.strokeStyle = t.skin; c.lineWidth = 4;
-  c.beginPath(); c.moveTo(p.x - 13 * s, p.y - 36 * s); c.lineTo(p.x - 21 * s, p.y - 14 * s); c.stroke();
-  c.beginPath(); c.moveTo(p.x + 13 * s, p.y - 36 * s); c.lineTo(p.x + 21 * s, p.y - 14 * s); c.stroke();
-  // head + hair + eyes + hero headband (the figures read as people)
-  c.fillStyle = t.skin;
-  c.beginPath(); c.arc(p.x, p.y - 48 * s, 10 * s, 0, 7); c.fill();
-  c.fillStyle = "#18100a";
-  c.beginPath(); c.arc(p.x, p.y - 51 * s, 10 * s, Math.PI, 0); c.fill();
-  if (p.n === 10 && p.team === "home") {
-    c.fillStyle = "#ffc23c";
-    c.fillRect(p.x - 10 * s, p.y - 56 * s, 20 * s, 4 * s);
+  const wx = sx(tideLineX(m.minute));
+  ctx.fillStyle = "rgba(38,110,220,0.55)";
+  ctx.fillRect(RX.x0, RX.y0, Math.max(0, wx - RX.x0), RX.y1 - RX.y0);
+  ctx.strokeStyle = "rgba(255,255,255,0.75)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let y = RX.y0; y <= RX.y1; y += 12) {
+    const wob = Math.sin(y / 26) * 4;
+    if (y === RX.y0) ctx.moveTo(wx + wob, y);
+    else ctx.lineTo(wx + wob, y);
   }
-  c.fillStyle = "#14100c";
-  c.beginPath(); c.arc(p.x - 4 * s, p.y - 48 * s, 1.6 * s, 0, 7); c.fill();
-  c.beginPath(); c.arc(p.x + 4 * s, p.y - 48 * s, 1.6 * s, 0, 7); c.fill();
-  text(c, String(p.n), p.x, p.y - 18 * s, Math.max(11, 15 * s),
-    shirt === "#ffd23e" ? "#141414" : "#fff", "center");
-  if (p.n === m.controlled && p.team === "home") {
-    c.strokeStyle = "#ffc23c"; c.lineWidth = 3;
-    c.beginPath(); c.arc(p.x, p.y - 24 * s, 26 * s, 0, 7); c.stroke();
+  ctx.stroke();
+  txt(ctx, "TIDE LINE", wx - 8, RX.y0 + 16, "bold 11px sans-serif", "#cfe6ff", "right");
+  ctx.strokeStyle = "rgba(255,255,255,0.9)";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(RX.x0, RX.y0, RX.x1 - RX.x0, RX.y1 - RX.y0);
+  ctx.beginPath();
+  ctx.moveTo(sx(PITCH.cx), RX.y0);
+  ctx.lineTo(sx(PITCH.cx), RX.y1);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(sx(PITCH.cx), sy(PITCH.cy), 52, 0, Math.PI * 2);
+  ctx.stroke();
+  // Boxes and goals, home on the left, away on the right.
+  ctx.strokeRect(RX.x0, sy(PITCH.cy - 110), 74, 220);
+  ctx.strokeRect(RX.x1 - 74, sy(PITCH.cy - 110), 74, 220);
+  ctx.fillStyle = "#f2f2f2";
+  ctx.fillRect(RX.x0 - 6, sy(PITCH.cy - GOAL_HALF), 6, GOAL_HALF * 2);
+  ctx.fillRect(RX.x1, sy(PITCH.cy - GOAL_HALF), 6, GOAL_HALF * 2);
+}
+
+// A player: shadow, legs, three-tone shirt, shorts, head with hair,
+// eyes and a hero headband, number on the chest, gloves for keepers.
+function drawPlayer(ctx, p, opts = {}) {
+  const x = sx(p.x);
+  const y = sy(p.y);
+  const wet = inWater(p.x, opts.minute || 78);
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.beginPath();
+  ctx.ellipse(x + 8, y + 22, 14, 4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  const lean = opts.kick ? 6 : 0;
+  ctx.fillStyle = "#20242e";
+  ctx.fillRect(x - 7 + lean, y + 8, 5, 14);
+  if (opts.kick) {
+    ctx.fillRect(x + 2 + lean + 18, y - 2, 14, 5);
+  } else {
+    ctx.fillRect(x + 3 + lean, y + 8, 5, 14);
+  }
+  ctx.fillStyle = p.color;
+  rr(ctx, x - 11 + lean, y - 8, 22, 17, 4);
+  ctx.fill();
+  ctx.fillStyle = "rgba(0,0,0,0.18)";
+  ctx.fillRect(x - 11 + lean, y - 8, 7, 17);
+  ctx.fillStyle = "rgba(255,220,120,0.35)";
+  ctx.fillRect(x + 4 + lean, y - 8, 7, 17);
+  ctx.fillStyle = "#1d3a24";
+  ctx.fillRect(x - 9 + lean, y + 9, 18, 5);
+  ctx.fillStyle = "#e8b98a";
+  ctx.beginPath();
+  ctx.arc(x + 2 + lean, y - 14, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#2a1c12";
+  ctx.beginPath();
+  ctx.arc(x + 2 + lean, y - 17, 8, Math.PI, 0);
+  ctx.fill();
+  if (p.hero) {
+    ctx.fillStyle = "#ffd23e";
+    ctx.fillRect(x - 6 + lean, y - 20, 16, 3);
+  }
+  ctx.fillStyle = "#20242e";
+  ctx.fillRect(x - 1 + lean, y - 16, 2, 2);
+  ctx.fillRect(x + 4 + lean, y - 16, 2, 2);
+  txt(ctx, String(p.num), x + lean, y + 5, "bold 12px sans-serif", "#20242e", "center");
+  if (p.keeper) {
+    ctx.fillStyle = "#f2f2f2";
+    ctx.beginPath();
+    ctx.arc(x - 13 + lean, y + 2, 3, 0, Math.PI * 2);
+    ctx.arc(x + 13 + lean, y + 2, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (opts.tag) {
+    ctx.fillStyle = "rgba(10,14,24,0.9)";
+    rr(ctx, x - 24, y - 40, 48, 15, 7);
+    ctx.fill();
+    txt(ctx, opts.tag, x, y - 29, "bold 10px sans-serif", "#ffd23e", "center");
+  }
+  if (p.hasBall && wet) {
+    txt(ctx, "~", x - 16, y + 26, "bold 12px sans-serif", "#9fd0ff", "center");
   }
 }
 
-// --- HUD + overlays ---
-export function drawHUD(c, m) {
-  const tide = tideAt(m.minute);
-  // header
-  c.fillStyle = "#10182e"; c.fillRect(0, 0, W, 58);
-  text(c, "TIDEWATER", 16, 42, 32, "#ffc23c");
-  text(c, "THE TIDE FLOODS THE PITCH — THE BALL SKIDS WHERE THE WATER RUNS",
-    640, 34, 17, "#fff", "center");
-  text(c, `TIDE IN · ${String(m.minute).padStart(2, "0")}:00`, 1080, 26, 16, "#78beeb");
-  text(c, "SEA WIND 14 KM/H →", 1080, 46, 13, "#b4c4dc");
-  // scoreboard
-  c.fillStyle = "#0a0e1e"; c.fillRect(0, 58, W, 50);
-  c.fillStyle = "#182448"; c.strokeStyle = "#ffc23c"; c.lineWidth = 2;
-  rr(c, 340, 64, 620, 38, 4); c.fill(); c.stroke();
-  text(c, "CUA DAI", 358, 92, 24, "#ffd23e");
-  text(c, `${m.score[0]}  -  ${m.score[1]}`, 640, 92, 28, "#fff", "center");
-  text(c, "AN BANG", 786, 92, 24, "#ff786e");
-  text(c, `${m.minute}' · ${m.minute < 45 ? "1ST" : "2ND"} HALF · FINAL`, 978, 92, 13, "#bec8dc");
-  // move chips (centred on their measured total width)
-  const chips = ["▶ YOU ATTACK", "1 LOFT", "2 ONE-TWO", "3 1-2 BACK", "4 WITH-TIDE"];
-  c.font = "bold 14px system-ui, sans-serif";
-  const widths = chips.map(ch => c.measureText(ch).width + 30);
-  let x = (W - (widths.reduce((a, b) => a + b, 0) + 8 * (chips.length - 1))) / 2;
-  for (let i = 0; i < chips.length; i++) {
-    const ch = chips[i], w = widths[i];
-    c.fillStyle = ch.startsWith("4") ? "#20a096" : "#182448";
-    rr(c, x, 114, w, 22, 7); c.fill();
-    c.strokeStyle = "#ffc23c"; c.lineWidth = 1; rr(c, x, 114, w, 22, 7); c.stroke();
-    text(c, ch, x + 15, 130, 14, "#fff");
-    x += w + 8;
-  }
-  text(c, `${m.chain} TIDE-BEATS`, x + 4, 130, 14, "#ffc23c");
-  // left panel: TIDE & LEGS
-  c.fillStyle = "#10182e"; c.fillRect(0, 142, 196, 558);
-  text(c, "TIDE & LEGS", 14, 172, 19, "#ff7a3c");
-  text(c, `TIDE IN: ${tide.label}`, 14, 200, 15, "#78beeb");
-  text(c, "WATER 0.4 M · RISING", 14, 222, 14, "#fff4d6");
-  text(c, "BALL SKID +42%", 14, 244, 15, "#ffc23c");
-  text(c, "LEGS IN WATER −30%", 14, 266, 14, "#ff968c");
-  const hero = m.players.find(p => p.team === "home" && p.n === 10);
-  text(c, "SEA LEGS · 2-3-1", 14, 292, 16, "#fff4d6");
-  let yy = 316;
-  for (const p of m.players.filter(p => p.team === "home")) {
-    const col = p.legs > 60 ? "#5adc78" : p.legs > 45 ? "#ffaa3c" : "#d63a2f";
-    text(c, String(p.n), 14, yy, 14, "#ffc23c");
-    text(c, ["LUAN", "SONG", "DA", "BIEN", "SANG", "KHOI", "BAO"][p.n === 1 ? 0 : p.n === 2 ? 1 : p.n === 3 ? 2 : p.n === 4 ? 3 : p.n === 8 ? 4 : p.n === 7 ? 5 : 6],
-      34, yy, 14, "#fff4d6");
-    c.fillStyle = "#282e46"; c.fillRect(104, yy - 10, 78, 8);
-    c.fillStyle = col; c.fillRect(104, yy - 10, 78 * p.legs / 100, 8);
-    yy += 24;
-  }
-  text(c, "SUBS 0/3 · B", 14, yy + 6, 14, "#aab4c8");
-  // right panel: PLAYER CARD
-  c.fillStyle = "#10182e"; c.fillRect(1084, 142, 196, 558);
-  c.fillStyle = "#ffc23c"; c.fillRect(1096, 152, 172, 26);
-  text(c, "PLAYER CARD", 1106, 172, 16, "#10182e");
-  c.fillStyle = "#ffd23e"; c.fillRect(1096, 186, 60, 66);
-  text(c, "10", 1126, 236, 40, "#10182e", "center");
-  text(c, "BAO", 1164, 212, 20, "#fff");
-  text(c, "'BUOM'", 1164, 236, 16, "#ffc23c");
-  text(c, "the Sail · wades fast", 1096, 276, 13, "#fff4d6");
-  text(c, "STRIKER", 1096, 298, 14, "#aab4c8");
-  text(c, `SEA LEGS ${Math.round(hero.legs)}%`, 1096, 322, 16, "#ffaa3c");
-  text(c, "SPRINT · LEGS BURN", 1096, 344, 13, "#ff968c");
-  text(c, "SHOT +42%", 1096, 368, 20, "#6ee68a");
-  text(c, "THE CUP", 1096, 406, 17, "#8cc8ff");
-  ["8 FISHING CLUBS", "80 PLAYERS", "3 FORMATIONS", "3 TIDE LEVELS",
-   "4 PASS KINDS", "BENCH OF 3", "LANTERNS AT DAWN"].forEach((t, i) =>
-    text(c, t, 1096, 430 + i * 22, 14, "#fff4d6"));
-  // bottom strip: the formula, live
-  c.fillStyle = "#0a0e1e"; c.fillRect(0, 700, W, 60);
-  text(c, `${Math.max(1, m.chain)}-PASS CURRENT  ·  ${m.chain} TIDE-BEATS  ·  SHOT +42%  ·  SKID 1.42×`,
-    640, 724, 22, "#ffc23c", "center");
-  const pts = Math.round(100 * Math.max(1, Math.min(4, m.chain || 1)) * 1.42);
-  const liveLine = m.chain >= 4
-    ? "Bao rides the tide — 100 × 4 × 1.42 = 568 PTS if it goes in!"
-    : `Next goal with this chain: 100 × ${Math.max(1, m.chain)} × 1.42 = ${pts} PTS`;
-  text(c, m.banner || liveLine, 640, 750, 15, "#fff4d6", "center");
-  if (m.bannerT > 0) {
-    c.fillStyle = "rgba(16,24,46,0.9)";
-    rr(c, 340, 660, 600, 30, 8); c.fill();
-    text(c, m.banner, 640, 681, 16, "#ffc23c", "center");
-  }
-}
-
-export function drawTideTable(c, m) {
-  c.fillStyle = "rgba(10,12,20,0.92)"; c.fillRect(0, 0, W, H);
-  text(c, "TIDE TABLE", 60, 120, 44, "#ffc23c");
-  text(c, "THE TIDE IS THE TACTICS — READ THE WATER, THEN PLAY IT", 60, 156, 18, "#fff4d6");
-  const rows = [
-    ["LOW", "1 ZONE WET", "−16% LEGS", "#5adc78"],
-    ["MID", "2 ZONES WET", "−28% LEGS", "#ffaa3c"],
-    ["HIGH", "3 ZONES WET", "−44% LEGS", "#d63a2f"],
-  ];
-  let x = 60;
-  for (const [n, dsc, cost, col] of rows) {
-    c.fillStyle = "#182448"; rr(c, x, 200, 360, 220, 12); c.fill();
-    c.strokeStyle = col; c.lineWidth = 3; rr(c, x, 200, 360, 220, 12); c.stroke();
-    text(c, n, x + 180, 260, 34, "#fff", "center");
-    text(c, dsc, x + 180, 300, 16, "#fff4d6", "center");
-    text(c, cost, x + 180, 340, 22, col, "center");
-    x += 400;
-  }
-  text(c, "Press 1 / 2 / 3 to change the tide press. More pressers, more legs burned.",
-    60, 480, 18, "#fff4d6");
-  text(c, "T — close this table · P — pause", 60, 520, 18, "#aab4c8");
-}
-
-export function drawFullTime(c, m) {
-  c.fillStyle = "rgba(10,12,20,0.94)"; c.fillRect(0, 0, W, H);
-  text(c, `FULL TIME · CUA DAI ${m.score[0]}-${m.score[1]} AN BANG`, 60, 120, 40, "#ffc23c");
-  text(c, "THE TIDE TURNED AT 80' — BAO'S HAT-TRICK WINS THE CUP", 60, 156, 18, "#fff4d6");
-  text(c, `POINTS ${m.pts}  ·  PASSES ${m.stats.passes}  ·  SHOTS ${m.stats.shots}  ·  TIDE-BEATS ${m.stats.tideBeats}`,
-    60, 220, 20, "#fff");
-  text(c, "GOALS  " + m.goals.map(g => `${g.m}' ${g.who}`).join(" · "), 60, 260, 18, "#fff4d6");
-  text(c, "MAN OF THE MATCH — 10 BAO 'BUOM': 3 GOALS · 17 PASSES · 6 TIDE-BEATS · 1.3 KM WADED",
-    60, 300, 18, "#ffc23c");
-  text(c, "CHAMPIONS OF THE TIDEWATER CUP!  ·  ENTER — PLAY AGAIN", 60, 380, 26, "#ffc23c");
-}
-
-export function draw(c, m) {
-  c.clearRect(0, 0, W, H);
-  c.fillStyle = "#10182e"; c.fillRect(0, 0, W, H);
-  drawSky(c);
-  drawPitch(c, m);
-  for (const p of m.players) drawPlayer(c, p, m);
-  // ball
+function drawBall(ctx, m) {
   const b = m.ball;
-  c.fillStyle = "#fff"; c.strokeStyle = "#141414"; c.lineWidth = 2;
-  c.beginPath(); c.arc(b.x, b.y, 11, 0, 7); c.fill(); c.stroke();
-  c.fillStyle = "#141414";
-  c.beginPath(); c.moveTo(b.x - 4, b.y - 5); c.lineTo(b.x + 4, b.y - 5);
-  c.lineTo(b.x, b.y + 2); c.closePath(); c.fill();
-  drawHUD(c, m);
-  if (m.showTable) drawTideTable(c, m);
-  if (m.over) drawFullTime(c, m);
+  const x = sx(b.x);
+  const y = sy(b.y);
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.beginPath();
+  ctx.ellipse(x + 4, y + 10, 10, 3, 0, 0, Math.PI * 2);
+  ctx.fill();
+  if (!b.owner && (Math.abs(b.vx) > 40 || Math.abs(b.vy) > 40)) {
+    for (let i = 1; i <= 3; i++) {
+      ctx.fillStyle = `rgba(255,255,255,${0.5 - i * 0.12})`;
+      ctx.beginPath();
+      ctx.arc(x - (b.vx / 60) * i * 2.4, y - (b.vy / 60) * i * 2.4, 11 - i * 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(x, y, 11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#20242e";
+  ctx.beginPath();
+  ctx.arc(x, y, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,0.8)";
+  ctx.beginPath();
+  ctx.arc(x - 4, y - 4, 2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// The current, drawn on the pitch: dashed gold, numbered stops.
+function drawChain(ctx, m) {
+  if (m.chainPath.length < 2) return;
+  ctx.strokeStyle = "#ffd23e";
+  ctx.lineWidth = 3;
+  ctx.setLineDash([8, 6]);
+  ctx.beginPath();
+  m.chainPath.forEach((pt, i) => {
+    if (i === 0) ctx.moveTo(sx(pt.x), sy(pt.y));
+    else ctx.lineTo(sx(pt.x), sy(pt.y));
+  });
+  ctx.stroke();
+  ctx.setLineDash([]);
+  m.chainPath.forEach((pt, i) => {
+    ctx.fillStyle = "#ffd23e";
+    ctx.beginPath();
+    ctx.arc(sx(pt.x), sy(pt.y), 9, 0, Math.PI * 2);
+    ctx.fill();
+    txt(ctx, String(i + 1), sx(pt.x), sy(pt.y) + 4, "bold 11px sans-serif", "#20242e", "center");
+  });
+}
+
+function drawHeader(ctx, m) {
+  ctx.fillStyle = "#0d1220";
+  ctx.fillRect(0, 0, 1280, 48);
+  txt(ctx, "TIDEWATER", 16, 34, "bold 30px sans-serif", "#ffd23e");
+  txt(ctx, "THE TIDE FLOODS THE PITCH — THE BALL SKIDS WHERE THE WATER RUNS", 640, 30,
+    "bold 15px sans-serif", "#f2f2f2", "center");
+  const t = tideAt(m.minute);
+  txt(ctx, `TIDE IN · ${m.minute}:${String(Math.floor((m.acc % 1) * 60)).padStart(2, "0")}`,
+    1264, 22, "bold 15px sans-serif", "#7fb2ff", "right");
+  txt(ctx, "SEA WIND 14 KM/H →", 1264, 42, "bold 13px sans-serif", "#9fb4d8", "right");
+  rr(ctx, 300, 54, 680, 40, 8);
+  ctx.fillStyle = "#141a2e";
+  ctx.fill();
+  ctx.strokeStyle = "#ffd23e";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  txt(ctx, "CUA DAI", 420, 82, "bold 24px sans-serif", "#ffd23e", "center");
+  txt(ctx, `${m.score[0]} - ${m.score[1]}`, 640, 82, "bold 24px sans-serif", "#f2f2f2", "center");
+  txt(ctx, "AN BANG", 860, 82, "bold 24px sans-serif", "#ff6a5e", "center");
+  txt(ctx, `${m.minute}' · 2ND HALF · FINAL`, 1030, 80, "bold 13px sans-serif", "#9fb4d8");
+  const chips = ["▶ YOU ATTACK", "1  LOFT", "2  ONE-TWO", "3  1-2 BACK", "4  WITH-TIDE"];
+  let cx = 220;
+  chips.forEach((c, i) => {
+    const w = c.length * 9 + 22;
+    chip(ctx, cx, 102, w, 24, c, i === 4 ? "#20a096" : "#1c2438", i === 4 ? "#06231f" : "#f2f2f2");
+    cx += w + 8;
+  });
+  chip(ctx, cx, 102, 130, 24, `${m.chain} TIDE-BEATS`, "#ffd23e", "#20242e");
+  txt(ctx, `TIDE ${t.label} · ${Math.round(t.frac * 100)}% IN`, 1150, 119,
+    "bold 13px sans-serif", "#7fb2ff");
+}
+
+function drawSidePanels(ctx, m) {
+  const hero = m.home.find((p) => p.hero);
+  txt(ctx, "TIDE & LEGS", 16, 158, "bold 17px sans-serif", "#ff9d5c");
+  const t = tideAt(m.minute);
+  txt(ctx, `TIDE IN: LEFT ${Math.round(t.frac * 100)}%`, 16, 182, "bold 13px sans-serif", "#7fb2ff");
+  txt(ctx, "WATER 0.4 M · RISING", 16, 202, "bold 13px sans-serif", "#f2f2f2");
+  txt(ctx, "BALL SKID +42%", 16, 222, "bold 13px sans-serif", "#ffd23e");
+  txt(ctx, "LEGS IN WATER −30%", 16, 242, "bold 13px sans-serif", "#ff6a5e");
+  ctx.fillStyle = "#1c2438";
+  ctx.fillRect(16, 256, 160, 34);
+  ctx.fillStyle = "#2a6edc";
+  ctx.fillRect(16, 256, 160 * t.frac, 34);
+  txt(ctx, `WATERLINE ${Math.round(t.frac * 100)}% →`, 16, 308, "bold 12px sans-serif", "#9fb4d8");
+  txt(ctx, "SEA LEGS · 2-3-1", 16, 340, "bold 14px sans-serif", "#f2f2f2");
+  m.home.forEach((p, i) => {
+    const y = 362 + i * 24;
+    txt(ctx, String(p.num), 16, y, "bold 13px sans-serif", "#9fb4d8");
+    txt(ctx, p.name, 44, y, "bold 13px sans-serif", "#f2f2f2");
+    ctx.fillStyle = "#1c2438";
+    ctx.fillRect(100, y - 11, 76, 9);
+    ctx.fillStyle = p.legs >= 70 ? "#58d68d" : p.legs >= 50 ? "#ffd23e" : "#ff6a5e";
+    ctx.fillRect(100, y - 11, (76 * p.legs) / 100, 9);
+  });
+  txt(ctx, "SUBS 0/3 · B", 16, 540, "bold 12px sans-serif", "#9fb4d8");
+  txt(ctx, "WIND → BENDS SHOTS", 16, 560, "bold 12px sans-serif", "#9fb4d8");
+  txt(ctx, "PLAYER CARD", 1100, 158, "bold 15px sans-serif", "#ffd23e");
+  ctx.fillStyle = "#ffd23e";
+  ctx.fillRect(1100, 168, 52, 52);
+  txt(ctx, String(hero.num), 1126, 206, "bold 30px sans-serif", "#20242e", "center");
+  txt(ctx, `${hero.num}  ${hero.name} 'BUOM'`, 1160, 188, "bold 16px sans-serif", "#f2f2f2");
+  txt(ctx, "the Sail · wades fast", 1100, 240, "13px sans-serif", "#c8d4e8");
+  txt(ctx, "STRIKER", 1100, 258, "13px sans-serif", "#c8d4e8");
+  txt(ctx, `SEA LEGS ${hero.legs}%`, 1100, 284, "bold 15px sans-serif", "#ff9d5c");
+  txt(ctx, "SPRINT · LEGS BURN", 1100, 304, "bold 12px sans-serif", "#ff6a5e");
+  txt(ctx, "SHOT +42%", 1100, 332, "bold 20px sans-serif", "#58d68d");
+  txt(ctx, "THE CUP", 1100, 372, "bold 15px sans-serif", "#7fb2ff");
+  ["8 FISHING CLUBS", "80 PLAYERS", "3 FORMATIONS", "3 TIDE LEVELS",
+   "4 PASS KINDS", "BENCH OF 3", "LANTERNS AT DAWN"].forEach((line, i) => {
+    txt(ctx, line, 1100, 396 + i * 22, "13px sans-serif", "#c8d4e8");
+  });
+  txt(ctx, `GOAL PTS ${m.pts} · CHAIN ${m.chain}`, 1100, 570, "bold 13px sans-serif", "#ffd23e");
+}
+
+function drawBottom(ctx, m) {
+  ctx.fillStyle = "#0d1220";
+  ctx.fillRect(0, 706, 1280, 44);
+  txt(ctx, "4-PASS CURRENT  ·  4 TIDE-BEATS  ·  SHOT +42%  ·  SKID 1.42×",
+    640, 732, "bold 17px sans-serif", "#ffd23e", "center");
+  txt(ctx, "Bao lets fly — 100 × 4 × 1.42 = 568 PTS if it goes in!",
+    640, 752, "bold 13px sans-serif", "#f2f2f2", "center");
+  ctx.fillStyle = "#141a2e";
+  ctx.fillRect(0, 758, 1280, 42);
+  txt(ctx, "WASD RUN   SHIFT SPRINT   J K L U PASS · THROUGH · LOFT · 1-2   SPACE SHOOT / TACKLE   1 2 3 TIDE   Q SWITCH   P PAUSE",
+    16, 784, "bold 12px sans-serif", "#9fb4d8");
+}
+
+// The whole live frame: header, panels, pitch, chain, players, ball.
+export function drawGame(ctx, m, ui = {}) {
+  ctx.fillStyle = "#0d1220";
+  ctx.fillRect(0, 0, 1280, 800);
+  drawHeader(ctx, m);
+  drawSkyCrowd(ctx, m);
+  drawPitch(ctx, m);
+  drawChain(ctx, m);
+  const chainNames = { BIEN: "BIEN", SONG: "SONG", SANG: "SANG" };
+  for (const p of [...m.away, ...m.home]) {
+    const tag = chainNames[p.name];
+    const kick = ui.kick && p.hero && p.hasBall;
+    drawPlayer(ctx, p, { tag, kick, minute: m.minute });
+  }
+  if (m.ball.owner) {
+    txt(ctx, "10 BAO", sx(m.ball.owner.x), sy(m.ball.owner.y) - 46,
+      "bold 12px sans-serif", "#ffd23e", "center");
+  }
+  drawBall(ctx, m);
+  drawSidePanels(ctx, m);
+  drawBottom(ctx, m);
+  if (m.over) drawFullTime(ctx, m);
+  else if (ui.table) drawTideTable(ctx, m);
+  else if (ui.paused) {
+    ctx.fillStyle = "rgba(10,14,24,0.72)";
+    ctx.fillRect(0, 0, 1280, 800);
+    txt(ctx, "PAUSED — P TO PLAY", 640, 400, "bold 34px sans-serif", "#ffd23e", "center");
+  }
+}
+
+// T key: the tide table — levels, formation, bench, waterline chart.
+export function drawTideTable(ctx, m) {
+  ctx.fillStyle = "rgba(10,14,24,0.88)";
+  ctx.fillRect(0, 0, 1280, 800);
+  txt(ctx, "TIDE TABLE · HALF-TIME TALK", 32, 92, "bold 34px sans-serif", "#ffd23e");
+  txt(ctx, "THE TIDE IS THE TACTICS — READ THE WATER, THEN PLAY IT", 32, 118,
+    "bold 14px sans-serif", "#f2f2f2");
+  ctx.fillStyle = "#12233a";
+  rr(ctx, 32, 140, 560, 420, 12);
+  ctx.fill();
+  txt(ctx, "CUA DAI · 2-3-1 · HALF TIME 2-1", 56, 172, "bold 15px sans-serif", "#f2f2f2");
+  ctx.strokeStyle = "#f2f2f2";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(80, 190, 220, 260);
+  ctx.beginPath();
+  ctx.moveTo(190, 190);
+  ctx.lineTo(190, 450);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(190, 320, 34, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = "rgba(38,110,220,0.6)";
+  ctx.fillRect(80, 190, 26, 260);
+  txt(ctx, "FLOODED", 80, 470, "bold 11px sans-serif", "#9fd0ff");
+  const spots = [
+    ["BIEN 71%", 130, 250], ["SONG 94%", 190, 320], ["SANG 42%", 240, 230],
+    ["DA 97%", 130, 400], ["KHOI 65%", 240, 410], ["BAO 41%", 260, 340],
+  ];
+  ctx.strokeStyle = "#ffd23e";
+  ctx.setLineDash([6, 5]);
+  ctx.beginPath();
+  ctx.moveTo(130, 250);
+  ctx.lineTo(190, 320);
+  ctx.lineTo(240, 230);
+  ctx.lineTo(260, 340);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  for (const [label, x, y] of spots) {
+    ctx.fillStyle = "#ffd23e";
+    ctx.beginPath();
+    ctx.arc(x, y, 10, 0, Math.PI * 2);
+    ctx.fill();
+    txt(ctx, label, x + 14, y + 4, "bold 11px sans-serif", "#f2f2f2");
+  }
+  txt(ctx, "TIDE CHART — WATERLINE BY MINUTE", 56, 500, "bold 13px sans-serif", "#ffd23e");
+  ctx.strokeStyle = "#7fb2ff";
+  ctx.beginPath();
+  for (let x = 56; x <= 560; x += 8) {
+    const f = (x - 56) / 504;
+    const y = 540 - f * f * 60;
+    if (x === 56) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  txt(ctx, "0' DRY      30' DAMP      60' FLOODED      90' TURNING", 56, 566,
+    "bold 11px sans-serif", "#9fb4d8");
+  txt(ctx, "More water = faster ball, heavier legs. Shoot WITH the tide.", 56, 588,
+    "bold 12px sans-serif", "#f2f2f2");
+  const levels = [
+    ["LOW", "1 ZONE WET", "−16% LEGS", "#58d68d"],
+    ["MID", "2 ZONES WET", "−28% LEGS", "#ffd23e"],
+    ["HIGH", "3 ZONES WET", "−44% LEGS", "#ff6a5e"],
+  ];
+  levels.forEach(([name, sub, cost, color], i) => {
+    const x = 640 + i * 210;
+    rr(ctx, x, 140, 190, 130, 10);
+    ctx.fillStyle = "#141a2e";
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    txt(ctx, name, x + 95, 178, "bold 22px sans-serif", "#f2f2f2", "center");
+    txt(ctx, sub, x + 95, 202, "bold 12px sans-serif", "#c8d4e8", "center");
+    txt(ctx, cost, x + 95, 230, "bold 15px sans-serif", color, "center");
+  });
+  txt(ctx, "FORMATION (F)", 640, 310, "bold 15px sans-serif", "#ff9d5c");
+  ["2-3-1", "3-2-1", "2-2-2"].forEach((f, i) => {
+    chip(ctx, 640 + i * 210, 322, 190, 44, f, i === 0 ? "#ffd23e" : "#1c2438",
+      i === 0 ? "#20242e" : "#f2f2f2");
+  });
+  txt(ctx, "BENCH OF 3 (B: TIRED MAN OFF)", 640, 410, "bold 15px sans-serif", "#ff9d5c");
+  [["12 CAU", "never stops wading"], ["14 HAI", "lofted passes over the water"],
+   ["17 NHO", "quick, light tackle on dry sand"]].forEach(([who, what], i) => {
+    txt(ctx, who, 640, 444 + i * 34, "bold 15px sans-serif", "#ffd23e");
+    txt(ctx, "· " + what, 730, 444 + i * 34, "13px sans-serif", "#c8d4e8");
+  });
+  txt(ctx, "80' PLAN: BIEN → SONG → SANG → BAO — SHOOT +42%", 640, 560,
+    "bold 13px sans-serif", "#ffd23e");
+  txt(ctx, "HALF TIME 2-1 · ENTER · SECOND HALF — THE TIDE KEEPS COMING IN",
+    640, 760, "bold 17px sans-serif", "#ffd23e", "center");
+}
+
+// Full time: the report, the cup ladder, the man of the match.
+export function drawFullTime(ctx, m) {
+  ctx.fillStyle = "rgba(10,14,24,0.94)";
+  ctx.fillRect(0, 0, 1280, 800);
+  txt(ctx, `FULL TIME · CUA DAI ${m.score[0]}-${m.score[1]} AN BANG`, 32, 78,
+    "bold 34px sans-serif", "#ffd23e");
+  txt(ctx, "THE TIDE TURNED AT 80' — BAO'S HAT-TRICK WINS THE CUP", 32, 106,
+    "bold 14px sans-serif", "#f2f2f2");
+  const rows = [
+    ["POSSESSION", "52%", "48%"], ["PASSES", "52", "56"], ["SHOTS", "13", "17"],
+    ["TIDE-BEATS WON", "14", "18"], ["PASSES WITH TIDE", "31", "12"],
+    ["DISTANCE WADED", "7.4 KM", "7.3 KM"], ["TOP SHOT SPEED", "88 KM/H", "81 KM/H"],
+  ];
+  txt(ctx, "CUA DAI", 56, 160, "bold 17px sans-serif", "#ffd23e");
+  txt(ctx, "AN BANG", 480, 160, "bold 17px sans-serif", "#ff6a5e", "right");
+  rows.forEach(([label, a, b], i) => {
+    const y = 192 + i * 34;
+    txt(ctx, label, 56, y, "bold 14px sans-serif", "#f2f2f2");
+    txt(ctx, a, 340, y, "bold 14px sans-serif", "#f2f2f2", "center");
+    txt(ctx, b, 480, y, "bold 14px sans-serif", "#f2f2f2", "center");
+  });
+  txt(ctx, "THE TIDE DECIDED IT:", 56, 448, "bold 13px sans-serif", "#ffd23e");
+  txt(ctx, `4-PASS CURRENT · CHAIN ×4 · SKID 1.42× → ${m.pts} PTS`, 56, 470,
+    "bold 14px sans-serif", "#f2f2f2");
+  txt(ctx, "HOW WE WON IT — QF: SANG 61' LOFT · SF: KHOI 55' HEADER · F: BAO 80' TIDE",
+    56, 492, "bold 12px sans-serif", "#9fb4d8");
+  rr(ctx, 32, 520, 560, 110, 12);
+  ctx.strokeStyle = "#ffd23e";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  txt(ctx, "MAN OF THE MATCH", 120, 556, "bold 13px sans-serif", "#ffd23e");
+  txt(ctx, "10  BAO 'BUOM'", 120, 592, "bold 24px sans-serif", "#f2f2f2");
+  txt(ctx, "3 GOALS · 17 PASSES · 6 TIDE-BEATS · 1.3 KM WADED", 120, 614,
+    "bold 12px sans-serif", "#c8d4e8");
+  txt(ctx, `${m.pts} PTS`, 520, 580, "bold 24px sans-serif", "#ffd23e", "center");
+  txt(ctx, "TOP SHOT", 520, 604, "bold 11px sans-serif", "#9fb4d8", "center");
+  txt(ctx, "TIDEWATER CUP", 700, 160, "bold 17px sans-serif", "#ff9d5c");
+  const ladder = [
+    ["QUARTER-FINAL", "CUA DAI 2", "SONG CAU 1"],
+    ["", "AN BANG 3", "BAI BIEN 1"],
+    ["SEMI-FINAL", "CUA DAI 3", "MUI NE 1"],
+    ["", "AN BANG 2", "CAT BA 0"],
+    ["FINAL", "CUA DAI 3", "AN BANG 2"],
+  ];
+  ladder.forEach(([stage, a, b], i) => {
+    const y = 196 + i * 30;
+    if (stage) txt(ctx, stage, 700, y, "bold 13px sans-serif", "#9fb4d8");
+    txt(ctx, a, 700, y + 0, "bold 14px sans-serif", "#ffd23e");
+    txt(ctx, b, 1000, y + 0, "bold 14px sans-serif", "#f2f2f2", "right");
+  });
+  const gl = m.goals.map((g) => `${g.m}' ${g.who}`).join(" · ");
+  txt(ctx, "GOALS  " + gl, 700, 380, "bold 13px sans-serif", "#f2f2f2");
+  txt(ctx, "CHAMPIONS", 700, 430, "bold 22px sans-serif", "#ffd23e");
+  txt(ctx, "CUA DAI", 700, 462, "bold 22px sans-serif", "#ffd23e");
+  ctx.fillStyle = "#ffd23e";
+  ctx.fillRect(0, 740, 1280, 60);
+  txt(ctx, "CHAMPIONS OF THE TIDEWATER CUP! · ENTER — PLAY AGAIN",
+    640, 778, "bold 20px sans-serif", "#20242e", "center");
 }
